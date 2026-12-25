@@ -187,3 +187,15 @@ export function toHebrewNumeral(n: number): string {
   if (rest > 0) parts.push(punctuate(under1000(rest)));
   return parts.join("");
 }
+
+/**
+ * Reduce Hebrew text to the form stored in the index: consonants only, one space between words.
+ * A maqaf separates words, as in the index.
+ */
+export function normalizeHebrew(text: string): string {
+  return stripMarks(text.replace(/\u05BE/g, " "))
+    .split(/\s+/)
+    .map((w) => [...w].filter((ch) => LETTERS[ch]).join(""))
+    .filter(Boolean)
+    .join(" ");
+}

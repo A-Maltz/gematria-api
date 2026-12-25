@@ -1,9 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  // The REST API. Secret: DATABASE_URL (wrangler secret put DATABASE_URL).
   "name": "gematria-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   // Cloudflare creates the DNS record for this hostname automatically on deploy.
   "routes": [{ "pattern": "gematria.allotify.dev", "custom_domain": true }],
+  // The class key. Every request must send Authorization: Bearer <API_KEY>.
+  "vars": { "API_KEY": "MCON_368" },
   "observability": { "enabled": true }
 }

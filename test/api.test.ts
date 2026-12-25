@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { parseRef, parseScope } from "../src/books";
+import type { Query } from "../src/db";
+import { normalizeHebrew } from "../src/gematria";
+import { handle, interpretQuery } from "../src/app";
+
+const env = { API_KEY: "MCON_368", DATABASE_URL: "" };
+const AUTH = { Authorization: "Bearer MCON_368" };
+
+// A fake database that records each query and returns canned rows.
+function fakeDb(rows: Record<string, any>[] = []) {
+  const calls: { text: string; params: unknown[] }[] = [];
+  const q: Query = async (text, params) => {
+    calls.push({ text, params });
+    return rows;
+  };
+  return { q, calls };
+}
+
+const get = (path: string, headers: Record<string, string> = AUTH, q = fakeDb().q) =>
+  handle(new Request("https://api.test" + path, { headers }), env, q);
+
+describe("auth", () => {
+  it("rejects requests without the key", async () => {
+    const cases: Record<string, string>[] = [{}, { Authorization: "Bearer wrong" }, { Authorization: "MCON_368" }];
+    for (const headers of cases) {
+      const res = await get("/gematria?text=" + encodeURIComponent("שלום"), headers);
+      expect(res.status).toBe(401);
+    }
+    expect((await get("/", {})).status).toBe(401);
+    expect((await get("/nope", {})).status).toBe(401);
+  });
+  it("accepts the key", async () => {
+    expect((await get("/gematria?text=" + encodeURIComponent("שלום"))).status).toBe(200);
+  });
+});
+
+describe("interpretQuery", () => {
+  it("reads numbers, Hebrew and English", () => {
+    expect(interpretQuery("1,000")).toEqual({ type: "number", value: 1000 });
+    expect(interpretQuery("משֶׁה")).toMatchObject({ type: "hebrew", hebrew: "משה", value: 345 });
+    expect(interpretQuery("Dan")).toMatchObject({ type: "english", hebrew: "דן", value: 54 });
+  });
+  it("treats a maqaf as a word break", () => {
+    expect(normalizeHebrew("עַל־פְּנֵי")).toBe("על פני");
+  });
+});
+
+describe("search", () => {
+  it("queries the value, excludes the query text and applies filters", async () => {
+    const db = fakeDb([
+      { occurrences: 3, total: 1, text: "השם", pointed: "הַשֵּׁם", word_count: 1, is_verse: false,
+        book: "Leviticus", book_he: "ויקרא", chapter: 24, verse: 11, word_start: 4 },
+    ]);
+    const res = await get("/search?q=" + encodeURIComponent("משה") + "&scope=torah&kind=word", AUTH, db.q);
+    const body: any = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({ value: 345, hebrew: "משה", total_matches: 1, scope: "torah" });
+    expect(body.matches[0]).toMatchObject({ text: "השם", kind: "word", occurrences: 3, source: { ref: "Leviticus 24:11", word: 4 } });
+    expect(db.calls[0].params).toEqual([345, "משה", "torah", 20, 0]);
+    expect(db.calls[0].text).toContain("word_count = 1");
+  });
+  it("searches a number without excluding anything", async () => {
+    const db = fakeDb();
+    await get("/search?q=26", AUTH, db.q);
+    expect(db.calls[0].params).toEqual([26, "", 20, 0]);
+  });
+  it("accepts POST and the path form", async () => {
+    const db = fakeDb();
+    const res = await handle(
+      new Request("https://api.test/search", { method: "POST", headers: AUTH, body: JSON.stringify({ q: "26", limit: 5 }) }),
+      env,
+      db.q,
+    );
+    expect(res.status).toBe(200);
+    expect(db.calls[0].params).toEqual([26, "", 5, 0]);
+    expect((await get("/search/" + encodeURIComponent("משה"))).status).toBe(200);
+  });
+  it("validates input", async () => {
+    expect((await get("/search")).status).toBe(400);
+    expect((await get("/search?q=26&limit=50")).status).toBe(400);
+    expect((await get("/search?q=26&scope=nowhere")).status).toBe(400);
+    expect((await get("/search?q=26&kind=book")).status).toBe(400);
+  });
+  it("reports database failures as 502", async () => {
+    const res = await get("/search?q=26", AUTH, async () => {
+      throw new Error("down");
+    });
+    expect(res.status).toBe(502);
+  });
+});
+
+describe("references", () => {
+  it.each([
+    ["Genesis 1:1", "Genesis", 1, 1],
+    ["gen 1 1", "Genesis", 1, 1],
+    ["1 Kings 3:5", "1 Kings", 3, 5],
+    ["II Kings 2:11", "2 Kings", 2, 11],
+    ["Psalms 119", "Psalms", 119, null],
+    ["בראשית א:א", "Genesis", 1, 1],
+    ["תהלים קיט", "Psalms", 119, null],
+    ["Song of Songs 2:3", "Song of Songs", 2, 3],
+  ])("%s", (ref, book, chapter, verse) => {
+    expect(parseRef(ref)).toMatchObject({ book: { name: book }, chapter, verse });
+  });
+  it("rejects nonsense", () => {
+    expect(parseRef("Hello 1:1")).toBeNull();
+    expect(parseRef("Genesis")).toBeNull();
+  });
+  it("parses scopes", () => {
+    expect(parseScope("Torah")).toEqual({ section: "torah" });
+    expect(parseScope("תהלים")).toMatchObject({ book: { name: "Psalms" } });
+    expect(parseScope("Atlantis")).toBeNull();
+  });
+});
+
+describe("other endpoints", () => {
+  it("compares texts", async () => {
+    const res: any = await (await get("/compare?texts=" + encodeURIComponent("יין") + "&texts=" + encodeURIComponent("סוד"))).json();
+    expect(res.equal_in).toContain("standard");
+  });
+  it("transliterates", async () => {
+    const res: any = await (await get("/transliterate?text=Dan")).json();
+    expect(res).toMatchObject({ hebrew: "דן", gematria: { standard: 54 } });
+  });
+  it("writes Hebrew numerals", async () => {
+    const res: any = await (await get("/hebrew-numeral?n=5786")).json();
+    expect(res.hebrew).toBe("ה׳תשפ״ו");
+  });
+  it("404s unknown paths", async () => {
+    expect((await get("/nope")).status).toBe(404);
+  });
+});

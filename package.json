@@ -5,14 +5,22 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy && wrangler deploy -c mcp/wrangler.jsonc",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev:mcp": "wrangler dev -c mcp/wrangler.jsonc --port 8788",
+    "build-index": "node scripts/build-index.mjs",
+    "load-db": "node --env-file=.env scripts/load-db.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
+    "pg": "^8.23.1",
+    "pg-copy-streams": "^7.0.0",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
   }
 }

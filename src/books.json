@@ -1,0 +1,275 @@
+[
+ {
+  "order": 1,
+  "file": "Genesis",
+  "name": "Genesis",
+  "hebrew": "בראשית",
+  "section": "torah"
+ },
+ {
+  "order": 2,
+  "file": "Exodus",
+  "name": "Exodus",
+  "hebrew": "שמות",
+  "section": "torah"
+ },
+ {
+  "order": 3,
+  "file": "Leviticus",
+  "name": "Leviticus",
+  "hebrew": "ויקרא",
+  "section": "torah"
+ },
+ {
+  "order": 4,
+  "file": "Numbers",
+  "name": "Numbers",
+  "hebrew": "במדבר",
+  "section": "torah"
+ },
+ {
+  "order": 5,
+  "file": "Deuteronomy",
+  "name": "Deuteronomy",
+  "hebrew": "דברים",
+  "section": "torah"
+ },
+ {
+  "order": 6,
+  "file": "Joshua",
+  "name": "Joshua",
+  "hebrew": "יהושע",
+  "section": "neviim"
+ },
+ {
+  "order": 7,
+  "file": "Judges",
+  "name": "Judges",
+  "hebrew": "שופטים",
+  "section": "neviim"
+ },
+ {
+  "order": 8,
+  "file": "Samuel_1",
+  "name": "1 Samuel",
+  "hebrew": "שמואל א",
+  "section": "neviim"
+ },
+ {
+  "order": 9,
+  "file": "Samuel_2",
+  "name": "2 Samuel",
+  "hebrew": "שמואל ב",
+  "section": "neviim"
+ },
+ {
+  "order": 10,
+  "file": "Kings_1",
+  "name": "1 Kings",
+  "hebrew": "מלכים א",
+  "section": "neviim"
+ },
+ {
+  "order": 11,
+  "file": "Kings_2",
+  "name": "2 Kings",
+  "hebrew": "מלכים ב",
+  "section": "neviim"
+ },
+ {
+  "order": 12,
+  "file": "Isaiah",
+  "name": "Isaiah",
+  "hebrew": "ישעיהו",
+  "section": "neviim"
+ },
+ {
+  "order": 13,
+  "file": "Jeremiah",
+  "name": "Jeremiah",
+  "hebrew": "ירמיהו",
+  "section": "neviim"
+ },
+ {
+  "order": 14,
+  "file": "Ezekiel",
+  "name": "Ezekiel",
+  "hebrew": "יחזקאל",
+  "section": "neviim"
+ },
+ {
+  "order": 15,
+  "file": "Hosea",
+  "name": "Hosea",
+  "hebrew": "הושע",
+  "section": "neviim"
+ },
+ {
+  "order": 16,
+  "file": "Joel",
+  "name": "Joel",
+  "hebrew": "יואל",
+  "section": "neviim"
+ },
+ {
+  "order": 17,
+  "file": "Amos",
+  "name": "Amos",
+  "hebrew": "עמוס",
+  "section": "neviim"
+ },
+ {
+  "order": 18,
+  "file": "Obadiah",
+  "name": "Obadiah",
+  "hebrew": "עובדיה",
+  "section": "neviim"
+ },
+ {
+  "order": 19,
+  "file": "Jonah",
+  "name": "Jonah",
+  "hebrew": "יונה",
+  "section": "neviim"
+ },
+ {
+  "order": 20,
+  "file": "Micah",
+  "name": "Micah",
+  "hebrew": "מיכה",
+  "section": "neviim"
+ },
+ {
+  "order": 21,
+  "file": "Nahum",
+  "name": "Nahum",
+  "hebrew": "נחום",
+  "section": "neviim"
+ },
+ {
+  "order": 22,
+  "file": "Habakkuk",
+  "name": "Habakkuk",
+  "hebrew": "חבקוק",
+  "section": "neviim"
+ },
+ {
+  "order": 23,
+  "file": "Zephaniah",
+  "name": "Zephaniah",
+  "hebrew": "צפניה",
+  "section": "neviim"
+ },
+ {
+  "order": 24,
+  "file": "Haggai",
+  "name": "Haggai",
+  "hebrew": "חגי",
+  "section": "neviim"
+ },
+ {
+  "order": 25,
+  "file": "Zechariah",
+  "name": "Zechariah",
+  "hebrew": "זכריה",
+  "section": "neviim"
+ },
+ {
+  "order": 26,
+  "file": "Malachi",
+  "name": "Malachi",
+  "hebrew": "מלאכי",
+  "section": "neviim"
+ },
+ {
+  "order": 27,
+  "file": "Psalms",
+  "name": "Psalms",
+  "hebrew": "תהלים",
+  "section": "ketuvim"
+ },
+ {
+  "order": 28,
+  "file": "Proverbs",
+  "name": "Proverbs",
+  "hebrew": "משלי",
+  "section": "ketuvim"
+ },
+ {
+  "order": 29,
+  "file": "Job",
+  "name": "Job",
+  "hebrew": "איוב",
+  "section": "ketuvim"
+ },
+ {
+  "order": 30,
+  "file": "Song_of_Songs",
+  "name": "Song of Songs",
+  "hebrew": "שיר השירים",
+  "section": "ketuvim"
+ },
+ {
+  "order": 31,
+  "file": "Ruth",
+  "name": "Ruth",
+  "hebrew": "רות",
+  "section": "ketuvim"
+ },
+ {
+  "order": 32,
+  "file": "Lamentations",
+  "name": "Lamentations",
+  "hebrew": "איכה",
+  "section": "ketuvim"
+ },
+ {
+  "order": 33,
+  "file": "Ecclesiastes",
+  "name": "Ecclesiastes",
+  "hebrew": "קהלת",
+  "section": "ketuvim"
+ },
+ {
+  "order": 34,
+  "file": "Esther",
+  "name": "Esther",
+  "hebrew": "אסתר",
+  "section": "ketuvim"
+ },
+ {
+  "order": 35,
+  "file": "Daniel",
+  "name": "Daniel",
+  "hebrew": "דניאל",
+  "section": "ketuvim"
+ },
+ {
+  "order": 36,
+  "file": "Ezra",
+  "name": "Ezra",
+  "hebrew": "עזרא",
+  "section": "ketuvim"
+ },
+ {
+  "order": 37,
+  "file": "Nehemiah",
+  "name": "Nehemiah",
+  "hebrew": "נחמיה",
+  "section": "ketuvim"
+ },
+ {
+  "order": 38,
+  "file": "Chronicles_1",
+  "name": "1 Chronicles",
+  "hebrew": "דברי הימים א",
+  "section": "ketuvim"
+ },
+ {
+  "order": 39,
+  "file": "Chronicles_2",
+  "name": "2 Chronicles",
+  "hebrew": "דברי הימים ב",
+  "section": "ketuvim"
+ }
+]

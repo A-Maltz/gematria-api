@@ -1,0 +1,14 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The MCP server. It calls the REST API over HTTP and never touches the database.
+  "name": "gematria-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "routes": [{ "pattern": "gematria-mcp.allotify.dev", "custom_domain": true }],
+  "vars": {
+    "API_URL": "https://gematria.allotify.dev",
+    "API_KEY": "MCON_368"
+  },
+  "observability": { "enabled": true }
+}

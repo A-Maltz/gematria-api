@@ -3,3 +3,6 @@ node_modules/
 .dev.vars
 .venv/
 .idea/workspace.xml
+.env
+.env.*
+*.tsv
