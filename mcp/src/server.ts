@@ -263,13 +263,14 @@ function authorized(request: Request, env: Env): boolean {
 }
 
 export async function handle(request: Request, env: Env, fetcher: typeof fetch = fetch): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (!authorized(request, env)) {
     return Response.json(
       { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized: send Authorization: Bearer <key>" } },
       { status: 401, headers: { ...CORS, "WWW-Authenticate": 'Bearer realm="gematria-mcp"' } },
     );
   }
+  // Every request must carry the key, OPTIONS included.
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
   const path = new URL(request.url).pathname.replace(/\/+$/, "") || "/";
   if (path !== "/mcp" && path !== "/") return Response.json({ error: "Not found. The MCP endpoint is /mcp" }, { status: 404, headers: CORS });

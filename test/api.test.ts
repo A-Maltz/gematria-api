@@ -29,6 +29,7 @@ describe("auth", () => {
     }
     expect((await get("/", {})).status).toBe(401);
     expect((await get("/nope", {})).status).toBe(401);
+    expect((await handle(new Request("https://api.test/search", { method: "OPTIONS" }), env, fakeDb().q)).status).toBe(401);
   });
   it("accepts the key", async () => {
     expect((await get("/gematria?text=" + encodeURIComponent("שלום"))).status).toBe(200);

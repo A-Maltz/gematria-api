@@ -223,13 +223,14 @@ async function params(request: Request, url: URL): Promise<Record<string, unknow
 }
 
 export async function handle(request: Request, env: Env, q: Query): Promise<Response> {
-  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (!authorized(request, env)) {
     return Response.json(
       { error: "Unauthorized: send Authorization: Bearer <key>" },
       { status: 401, headers: { ...CORS, "WWW-Authenticate": 'Bearer realm="gematria"', "Cache-Control": "no-store" } },
     );
   }
+  // Every request must carry the key, OPTIONS included.
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";

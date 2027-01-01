@@ -22,6 +22,7 @@ describe("MCP auth", () => {
     expect((await rpc(init, undefined, { "Content-Type": "application/json" })).status).toBe(401);
     expect((await rpc(init, undefined, { Authorization: "Bearer nope" })).status).toBe(401);
     expect((await handle(new Request("https://mcp.test/mcp"), env)).status).toBe(401);
+    expect((await handle(new Request("https://mcp.test/mcp", { method: "OPTIONS" }), env)).status).toBe(401);
   });
 });
 
