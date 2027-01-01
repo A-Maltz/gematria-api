@@ -242,3 +242,62 @@ export async function versesIn(q: Query, opts: Filters) {
   );
   return rows;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Roots (word_roots table)
+
+const SECTION_BOOKS: Record<Section, [number, number]> = { torah: [1, 5], neviim: [6, 26], ketuvim: [27, 39] };
+
+/** The scope filter for word_roots, which has no section column. */
+function rootFilterSql(f: Filters, params: unknown[]): string {
+  const parts: string[] = [];
+  if (f.section) {
+    params.push(...SECTION_BOOKS[f.section]);
+    parts.push(`book_order BETWEEN $${params.length - 1}::int AND $${params.length}::int`);
+  }
+  if (f.book) {
+    params.push(f.book.order);
+    parts.push(`book_order = $${params.length}::int`);
+  }
+  if (f.range) {
+    params.push(f.range.book.order, f.range.from[0], f.range.from[1], f.range.to[0], f.range.to[1]);
+    const n = params.length;
+    parts.push(
+      `book_order = $${n - 4}::int AND (chapter, verse) >= ($${n - 3}::int, $${n - 2}::int) AND (chapter, verse) <= ($${n - 1}::int, $${n}::int)`,
+    );
+  }
+  return parts.map((p) => ` AND ${p}`).join("");
+}
+
+/** The lemmas and roots a written word comes from, most common first. */
+export async function lemmasOf(q: Query, text: string) {
+  return q(
+    `SELECT lemma, lemma_he, root, root_listed, pos, gloss, count(*)::int AS occurrences
+     FROM word_roots WHERE text COLLATE "C" = $1
+     GROUP BY lemma, lemma_he, root, root_listed, pos, gloss ORDER BY occurrences DESC LIMIT 5`,
+    [text],
+  );
+}
+
+/** Everything written from a root: its dictionary words and its most common forms, with where each first appears. */
+export async function rootFamily(q: Query, roots: string[], f: Filters, limit: number) {
+  const p1: unknown[] = [roots];
+  const w1 = `root COLLATE "C" = ANY($1)${rootFilterSql(f, p1)}`;
+  const p2 = [...p1];
+  const p3 = [...p1];
+  p2.push(limit);
+  const [lemmas, forms, totals] = await Promise.all([
+    q(
+      `SELECT lemma, lemma_he, pos, gloss, count(*)::int AS occurrences FROM word_roots WHERE ${w1}
+       GROUP BY lemma, lemma_he, pos, gloss ORDER BY occurrences DESC LIMIT 40`,
+      p1,
+    ),
+    q(
+      `SELECT text, count(*)::int AS occurrences, min(book_order * 1000000 + chapter * 1000 + verse) AS first
+       FROM word_roots WHERE ${w1} GROUP BY text ORDER BY occurrences DESC, first LIMIT $${p2.length}`,
+      p2,
+    ),
+    q(`SELECT count(*)::int AS occurrences, count(DISTINCT text)::int AS forms, min(root) AS root, bool_or(root_listed) AS listed FROM word_roots WHERE ${w1}`, p3),
+  ]);
+  return { lemmas, forms, totals: totals[0] };
+}

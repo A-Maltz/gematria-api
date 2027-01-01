@@ -185,7 +185,8 @@ const TOOLS = [
     title: "Get a verse or chapter",
     description:
       "The Hebrew text (with and without vowels), JPS 1917 English translation, and gematria of a verse, or of every " +
-      "verse in a chapter with the chapter's total. For one verse it also lists other verses with the same value. " +
+      "verse in a chapter with the chapter's total. For one verse it also gives each word's value and other verses " +
+      "with the same total. " +
       "References in English or Hebrew: 'Genesis 1:1', 'Psalms 23', 'בראשית א:א'.",
     inputSchema: { type: "object", properties: { ref: { type: "string", description: "Book, chapter and optional verse." } }, required: ["ref"] },
     annotations: OPEN,
@@ -268,6 +269,27 @@ const TOOLS = [
         term: a.term, scope: a.scope, skip: a.skip, min_skip: a.min_skip, max_skip: a.max_skip,
         from_first_letter: a.from_first_letter ? "true" : undefined, start: a.start, limit: a.limit,
       }),
+  },
+  {
+    name: "find_shoresh",
+    title: "Find the shoresh (root) of a word",
+    description:
+      "The shoresh of a Hebrew word as written in Tanach (prefixes, suffixes and vowels are handled: וַיִּשְׁלַח → שלח), " +
+      "with its dictionary form, meaning and part of speech — or, given root, the root directly. Returns every " +
+      "dictionary word from that root (ראש → ראש head, ראשון, ראשית), its most common written forms with counts and " +
+      "first verse, the root's gematria, and words that share its value. Data: Open Scriptures Hebrew Bible and BDB " +
+      "roots. Use it for 'what is the root of X', 'what words come from the same root', or word-study in a dvar Torah.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        word: { type: "string", description: "A Hebrew word as it appears, e.g. בראשית" },
+        root: { type: "string", description: "Or a root, e.g. ברא" },
+        scope: SCOPE,
+        limit: LIMIT(100, 20),
+      },
+    },
+    annotations: READ_ONLY,
+    call: (a: any) => api("/root", { word: a.word, root: a.root, scope: a.scope, limit: a.limit }),
   },
   // ---- Calendar
   {

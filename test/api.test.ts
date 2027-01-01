@@ -192,3 +192,20 @@ describe("Part 4 endpoints", () => {
     expect((await call("/date?date=2026-13-01")).status).toBe(400);
   });
 });
+
+describe("roots", () => {
+  const call = (path: string, q: Query) => handle(new Request("https://api.test" + path, { headers: AUTH }), env, q);
+  it("looks up a word's root and its family", async () => {
+    const db = fakeDb([{ lemma: "7225", lemma_he: "ראשית", root: "ראש", root_listed: true, pos: "N", gloss: "beginning", occurrences: 5, text: "ראש", first: 1001001 }]);
+    const r: any = await (await call("/root?word=" + encodeURIComponent("בְּרֵאשִׁית"), db.q)).json();
+    expect(db.calls[0].params).toEqual(["בראשית"]);
+    expect(r.readings[0]).toMatchObject({ dictionary_form: "ראשית", root: "ראש", part_of_speech: "noun" });
+    expect(r.root.value).toBe(501);
+    expect(r.root.common_forms[0].first).toBe("Genesis 1:1");
+  });
+  it("matches roots with or without a final letter", async () => {
+    const db = fakeDb([{ occurrences: 1, forms: 1, listed: true }]);
+    await call("/root?root=" + encodeURIComponent("שלם"), db.q);
+    expect(db.calls[0].params[0]).toEqual(["שלמ", "שלם"]);
+  });
+});

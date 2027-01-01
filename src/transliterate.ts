@@ -161,3 +161,9 @@ export function transliterate(text: string, bySoundOnly = false): string {
     return known ?? transliterateWord(w.replace(/'/g, ""));
   });
 }
+
+/** True when every English word is a name with a conventional Hebrew spelling (so nothing was guessed by sound). */
+export function isKnownName(text: string): boolean {
+  const words = text.match(/[A-Za-z']+/g) ?? [];
+  return words.length > 0 && words.every((w) => NAME_SPELLINGS[w.toLowerCase()] !== undefined);
+}

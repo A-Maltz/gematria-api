@@ -3,7 +3,7 @@
 import { BOOKS, parseRef, parseScope, type Ref } from "./books";
 import { birthday, DateError, dayInfo, findParsha, parseCivilDate, parshaForDate, toHDate } from "./calendar";
 import {
-  findMatches, findOccurrences, getVerses, nameVerses, stats, valueCounts, versesMatching,
+  findMatches, findOccurrences, getVerses, lemmasOf, nameVerses, rootFamily, stats, valueCounts, versesMatching,
   type Filters, type Kind, type Query, type Range,
 } from "./db";
 import { ENGLISH_METHODS, englishGematria } from "./english";
@@ -12,7 +12,7 @@ import { atbash, baseLetter, calculate, METHODS, normalizeHebrew, toHebrewNumera
 import { corpusStats, findEls, findPhrases, letterCounts } from "./letters";
 import { numberProfile } from "./numbers";
 import { citingSources, commentary, parseCategory, parseEra, SourceError, translation } from "./sefaria";
-import { transliterate } from "./transliterate";
+import { isKnownName, transliterate } from "./transliterate";
 
 export interface Env {
   DATABASE_URL: string;
@@ -169,6 +169,7 @@ async function verse(q: Query, p: Record<string, unknown>, fetcher: typeof fetch
   if (ref.verse === null) result.chapter_value = verses.reduce((a, v) => a + v.value, 0);
   else {
     // Other verses with the same total.
+    result.words = calculate(verses[0].text).words;
     const same = await findMatches(q, verses[0].value, { kind: "verse", limit: 10, exclude: verses[0].text });
     result.verses_with_same_value = same.matches.map((m) => ({ ref: m.source.ref, pointed: m.pointed }));
   }
@@ -391,7 +392,13 @@ async function simcha(q: Query, p: Record<string, unknown>) {
       return {
         name: n.input,
         hebrew: n.hebrew,
-        ...(n.transliterated ? { note: "spelled by sound; use the family's Hebrew spelling if known" } : {}),
+        ...(n.transliterated
+          ? {
+              note: isKnownName(n.input)
+                ? "the usual Hebrew spelling of this name"
+                : "spelled by sound; use the family's Hebrew spelling if known",
+            }
+          : {}),
         value,
         hebrew_numeral: toHebrewNumeral(Math.min(value, 999_999)),
         atbash: atbash(n.hebrew),
@@ -513,6 +520,92 @@ async function equation(q: Query, p: Record<string, unknown>) {
   };
 }
 
+
+const FINAL: Record<string, string> = { "כ": "ך", "מ": "ם", "נ": "ן", "פ": "ף", "צ": "ץ" };
+/** A root as the lexicon may write it: with and without a final letter at the end. */
+function rootSpellings(letters: string): string[] {
+  const base = [...letters].map(baseLetter).join("");
+  const last = base.slice(-1);
+  return FINAL[last] ? [base, base.slice(0, -1) + FINAL[last]] : [base];
+}
+
+const BOOK_BY_ORDER = new Map(BOOKS.map((b) => [b.order, b]));
+const refFromKey = (k: number) => {
+  const b = BOOK_BY_ORDER.get(Math.floor(k / 1_000_000));
+  return `${b?.name} ${Math.floor(k / 1000) % 1000}:${k % 1000}`;
+};
+const POS: Record<string, string> = {
+  V: "verb", N: "noun", Np: "proper noun", A: "adjective", R: "preposition", D: "adverb", C: "conjunction",
+  T: "particle", P: "pronoun", Ng: "gentilic", Ac: "number", I: "interjection",
+};
+
+async function describeRoot(q: Query, root: string, f: Filters, limit: number) {
+  const fam = await rootFamily(q, rootSpellings(root), f, limit);
+  const value = calculate(root).values.standard;
+  const same = value ? await findMatches(q, value, { limit: 5, exclude: root }) : null;
+  return {
+    root,
+    letters: [...root].join("-"),
+    root_listed: fam.totals?.listed ?? null,
+    value,
+    hebrew_numeral: value ? toHebrewNumeral(value) : null,
+    occurrences: fam.totals?.occurrences ?? 0,
+    distinct_forms: fam.totals?.forms ?? 0,
+    words_from_root: fam.lemmas.map((l) => ({
+      word: l.lemma_he,
+      meaning: l.gloss,
+      part_of_speech: POS[l.pos] ?? l.pos,
+      strongs: l.lemma,
+      occurrences: l.occurrences,
+    })),
+    common_forms: fam.forms.map((x) => ({
+      text: x.text,
+      value: calculate(x.text).values.standard,
+      occurrences: x.occurrences,
+      first: refFromKey(Number(x.first)),
+    })),
+    same_value_as_root: same?.matches.map((m) => ({ text: m.text, occurrences: m.occurrences, first: m.source.ref })) ?? [],
+  };
+}
+
+async function shoresh(q: Query, p: Record<string, unknown>) {
+  const f = filters(p);
+  const limit = intParam(p.limit, "limit", 20, 1, 100);
+  if (p.root !== undefined) {
+    const root = normalizeHebrew(requireText(p.root, "root")).replace(/ /g, "");
+    if (!root) throw new HttpError(400, "`root` must be Hebrew letters, e.g. ברא");
+    const r = await describeRoot(q, root, f, limit);
+    if (!r.occurrences) throw new HttpError(404, `No words from the root ${root} were found${f.book || f.section || f.range ? " in that scope" : ""}`);
+    return { scope: describeScope(f), ...r };
+  }
+  const word = normalizeHebrew(requireText(p.word ?? p.text, "word")).replace(/ /g, "");
+  if (!word) throw new HttpError(400, "`word` must be a Hebrew word");
+  const lemmas = await lemmasOf(q, word);
+  if (!lemmas.length) {
+    // Not a word as written in Tanach: maybe it is a root.
+    const r = await describeRoot(q, word, f, limit);
+    if (r.occurrences) return { word, note: "Not found as a written word; shown as a root.", scope: describeScope(f), root: r };
+    throw new HttpError(404, `${word} does not appear in Tanach as a written word or a root`);
+  }
+  const main = lemmas[0];
+  return {
+    word,
+    value: calculate(word).values.standard,
+    scope: describeScope(f),
+    readings: lemmas.map((l) => ({
+      dictionary_form: l.lemma_he,
+      meaning: l.gloss,
+      part_of_speech: POS[l.pos] ?? l.pos,
+      root: l.root || null,
+      root_is_the_word_itself: l.root ? !l.root_listed : undefined,
+      strongs: l.lemma,
+      occurrences: l.occurrences,
+    })),
+    root: main.root ? await describeRoot(q, main.root, f, limit) : null,
+    source: "Open Scriptures Hebrew Bible (morphhb, CC BY 4.0) and Hebrew Lexicon (Brown-Driver-Briggs roots)",
+  };
+}
+
 function letters(p: Record<string, unknown>) {
   const f = p.scope === undefined ? {} : filters(p);
   return { scope: describeScope(f), ...letterCounts(f) };
@@ -539,6 +632,7 @@ const ENDPOINTS = {
   "GET /torah-codes?term=תורה&scope=Genesis": "Equidistant letter sequences. skip=, min_skip=, max_skip=, from_first_letter=",
   "GET /phrases?value=2701&min_words=4": "Phrases of any length with a value, within verses or across them",
   "GET /equation?expr=משה + ? = 700": "Solve gematria arithmetic and find what equals the answer",
+  "GET /root?word=בראשית": "The shoresh of a word and every word from it (or root=ברא)",
   "GET /letters?scope=torah": "Letter, word and verse counts",
   "GET /books": "The 39 books",
   "GET /methods": "The gematria methods",
@@ -563,6 +657,7 @@ const ROUTES: Record<string, Handler> = {
   "/torah-codes": (_q, p) => torahCodes(p),
   "/phrases": (_q, p) => phrases(p),
   "/equation": equation,
+  "/root": shoresh,
   "/letters": (_q, p) => letters(p),
   "/books": () => ({ books: BOOKS.map(({ file, ...b }) => b) }),
   "/gematria": (_q, p) => gematria(p),
