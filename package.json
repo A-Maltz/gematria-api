@@ -21,6 +21,9 @@
     "wrangler": "^4.172.1"
   },
   "dependencies": {
+    "@hebcal/core": "^7.0.2",
+    "@hebcal/learning": "^6.14.0",
+    "@hebcal/leyning": "^10.2.0",
     "@neondatabase/serverless": "^1.2.2"
   }
 }

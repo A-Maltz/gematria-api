@@ -132,3 +132,63 @@ describe("other endpoints", () => {
     expect((await get("/nope")).status).toBe(404);
   });
 });
+
+describe("Part 4 endpoints", () => {
+  const call = (path: string, q = fakeDb().q, fetcher: typeof fetch = fetch, init: RequestInit = {}) =>
+    handle(new Request("https://api.test" + path, { ...init, headers: { ...AUTH, ...(init.headers ?? {}) } }), env, q, fetcher);
+
+  it("searches inside a parsha", async () => {
+    const db = fakeDb();
+    const res = await call("/search?q=26&scope=" + encodeURIComponent("parsha Vayechi"), db.q);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).scope).toContain("Parashat Vayechi");
+    expect(db.calls[0].params).toEqual(expect.arrayContaining([1, 47, 28, 50, 26]));
+  });
+
+  it("finds verses for a name by first and last letter", async () => {
+    const db = fakeDb();
+    await call("/name-verses?name=" + encodeURIComponent("אברהם"), db.q);
+    expect(db.calls[0].params.slice(0, 3)).toEqual(["א%", ["מ", "ם"], "אברהם"]);
+  });
+
+  it("builds a roshei teivot pattern from letters only", async () => {
+    const db = fakeDb();
+    await call("/acrostic?text=" + encodeURIComponent("שלום"), db.q);
+    expect(db.calls[0].params[0]).toBe("(^| )ש\\S* ל\\S* ו\\S* מ\\S*( |$)");
+  });
+
+  it("solves equations and rejects bad ones", async () => {
+    const ok: any = await (await call("/equation?expr=" + encodeURIComponent("משה + ? = 700"))).json();
+    expect(ok.unknown).toBe(355);
+    expect((await call("/equation?expr=" + encodeURIComponent("? * ? = 4"))).status).toBe(400);
+  });
+
+  it("finds Torah codes without the database", async () => {
+    const r: any = await (await call("/torah-codes?term=" + encodeURIComponent("תורה") + "&scope=Genesis&skip=50&from_first_letter=true")).json();
+    expect(r.total_found).toBe(1);
+  });
+
+  it("gets sources from Sefaria and reports outages", async () => {
+    const links = [{ sourceRef: "Shabbat 86b:5", category: "Talmud", collectiveTitle: { en: "Shabbat", he: "שבת" }, compDate: [450, 550] }];
+    const seen: string[] = [];
+    const sefaria = (async (url: string) => {
+      seen.push(url);
+      if (url.includes("/api/links/")) return Response.json(links);
+      return Response.json({ versions: [{ language: "he", text: "זכור" }, { language: "en", text: "Remember" }] });
+    }) as unknown as typeof fetch;
+    const r: any = await (await call("/sources?ref=Exodus 20:8&category=gemara", fakeDb().q, sefaria)).json();
+    expect(seen[0]).toContain("/api/links/Exodus.20.8");
+    expect(r.sources[0]).toMatchObject({ work: "Talmud Bavli Shabbat", era: "Amoraim", excerpt: { he: "זכור", en: "Remember" } });
+    const down = (async () => new Response("", { status: 500 })) as unknown as typeof fetch;
+    expect((await call("/sources?ref=Exodus 20:8", fakeDb().q, down)).status).toBe(502);
+    expect((await call("/sources?ref=Exodus 20:8&era=nope")).status).toBe(400);
+  });
+
+  it("gives the Hebrew date and parsha", async () => {
+    const r: any = await (await call("/date?date=2026-12-31")).json();
+    expect(r.hebrew_date).toBe("21 Tevet 5787");
+    expect(r.this_week.parsha.name).toBe("Shemot");
+    expect(r.year_gematria.value).toBe(787);
+    expect((await call("/date?date=2026-13-01")).status).toBe(400);
+  });
+});

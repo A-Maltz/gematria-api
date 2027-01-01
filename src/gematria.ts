@@ -37,15 +37,30 @@ const LETTERS: Record<string, LetterInfo> = {
   "ת": { name: "tav", ordinal: 22, standard: 400, gadol: 400 },
 };
 
-// Base (non-final) letters indexed by ordinal - 1, used for atbash.
+// Base (non-final) letters indexed by ordinal - 1, used for the ciphers.
 const BASE_LETTERS = "אבגדהוזחטיכלמנסעפצקרשת";
+
+// Each letter spelled out as its name, for mispar ha-milui.
+export const MILUI: Record<string, string> = {
+  "א": "אלף", "ב": "בית", "ג": "גימל", "ד": "דלת", "ה": "הא", "ו": "ויו", "ז": "זין", "ח": "חית", "ט": "טית",
+  "י": "יוד", "כ": "כף", "ל": "למד", "מ": "מם", "נ": "נון", "ס": "סמך", "ע": "עין", "פ": "פא", "צ": "צדי",
+  "ק": "קוף", "ר": "ריש", "ש": "שין", "ת": "תו",
+};
 
 export const METHODS = {
   standard: "Mispar Hechrechi: standard values (א=1 … י=10 … ק=100 … ת=400); final letters count like their regular forms.",
   gadol: "Mispar Gadol: like standard, but final letters ך ם ן ף ץ are 500, 600, 700, 800, 900.",
   katan: "Mispar Katan: each letter's value with the zeros dropped (י=1, ק=1, ש=3), summed.",
   ordinal: "Mispar Siduri: each letter's position in the alef-bet (א=1 … ת=22).",
-  english_ordinal: "English ordinal (for Latin letters only): A=1 … Z=26.",
+  kolel: "Im HaKolel: the standard value plus 1 for the word as a whole.",
+  kadmi: "Mispar Kadmi (triangular): each letter is worth the sum of all letters up to it (א=1, ב=3, ג=6 … ת=1495).",
+  perati: "Mispar Perati / HaMeruba: each letter's standard value squared, summed (ב=4, י=100, ת=160000).",
+  milui: "Mispar HaMilui: each letter spelled out as its name and counted (א=אלף=111, ב=בית=412). Spellings: " +
+    "הא, ויו, פא, תו.",
+  atbash: "Atbash cipher: each letter replaced by its mirror (א↔ת, ב↔ש, ג↔ר …); the value is that of the new text.",
+  albam: "Albam cipher: the alef-bet split in two halves that swap (א↔ל, ב↔מ, ג↔נ … כ↔ת).",
+  avgad: "Avgad cipher: each letter replaced by the next one (א→ב, ב→ג … ת→א).",
+  english_ordinal: "English ordinal (for Latin letters only): A=1 … Z=26. See /english for full English gematria.",
 } as const;
 
 export type Method = keyof typeof METHODS;
@@ -57,21 +72,32 @@ export interface LetterBreakdown {
   gadol: number;
   katan: number;
   ordinal: number;
+  milui: string; // the letter spelled out
   atbash: string; // the mirror letter
 }
+
+export interface Values {
+  standard: number;
+  gadol: number;
+  katan: number;
+  ordinal: number;
+  kolel: number;
+  kadmi: number;
+  perati: number;
+  milui: number;
+}
+
+export const VALUE_METHODS = ["standard", "gadol", "katan", "ordinal", "kolel", "kadmi", "perati", "milui"] as const;
 
 export interface GematriaResult {
   input: string;
   hebrew_letters: string;
-  values: {
-    standard: number;
-    gadol: number;
-    katan: number;
-    ordinal: number;
-  };
+  values: Values;
   atbash: string;
+  ciphers: Record<"atbash" | "albam" | "avgad", { text: string; value: number }>;
   english_ordinal: number | null;
   letters: LetterBreakdown[];
+  words: { word: string; value: number }[];
   hebrew_numeral: string | null;
 }
 
@@ -83,14 +109,14 @@ export function stripMarks(text: string): string {
 const TO_FINAL: Record<string, string> = { "כ": "ך", "מ": "ם", "נ": "ן", "פ": "ף", "צ": "ץ" };
 const FROM_FINAL: Record<string, string> = Object.fromEntries(Object.entries(TO_FINAL).map(([a, b]) => [b, a]));
 
-/**
- * Atbash cipher: replace each Hebrew letter with its mirror (א↔ת, ב↔ש, ג↔ר, …).
- * Other characters are kept. Letters that end a word take their final form, so ששך → בבל.
- */
-export function atbash(text: string): string {
+/** The regular (non-final) form of a letter. */
+export const baseLetter = (ch: string) => FROM_FINAL[ch] ?? ch;
+
+/** Replace each letter by map(ordinal) and give word-final letters their final form. */
+function substitute(text: string, map: (ordinal: number) => number): string {
   const chars = [...stripMarks(text)].map((ch) => {
     const info = LETTERS[ch];
-    return info ? BASE_LETTERS[22 - info.ordinal] : ch;
+    return info ? BASE_LETTERS[map(info.ordinal) - 1] : ch;
   });
   return chars
     .map((ch, i) => {
@@ -101,17 +127,43 @@ export function atbash(text: string): string {
     .join("");
 }
 
+/**
+ * Atbash cipher: replace each Hebrew letter with its mirror (א↔ת, ב↔ש, ג↔ר, …).
+ * Other characters are kept. Letters that end a word take their final form, so ששך → בבל.
+ */
+export const atbash = (text: string) => substitute(text, (o) => 23 - o);
+/** Albam cipher: א↔ל, ב↔מ … כ↔ת. */
+export const albam = (text: string) => substitute(text, (o) => (o <= 11 ? o + 11 : o - 11));
+/** Avgad cipher: each letter moves one forward, ת wraps to א. */
+export const avgad = (text: string) => substitute(text, (o) => (o % 22) + 1);
+
 const katanOf = (n: number) => ((n - 1) % 9) + 1;
+const KADMI = (() => {
+  const out: Record<number, number> = {};
+  let acc = 0;
+  for (let o = 1; o <= 22; o++) out[o] = acc += LETTERS[BASE_LETTERS[o - 1]].standard;
+  return out;
+})();
+
+/** Standard value of Hebrew text (letters only, finals as regular letters). */
+export function standardValue(text: string): number {
+  let v = 0;
+  for (const ch of stripMarks(text)) v += LETTERS[ch]?.standard ?? 0;
+  return v;
+}
 
 export function calculate(text: string): GematriaResult {
   const clean = stripMarks(text);
   const letters: LetterBreakdown[] = [];
   let english = 0;
   let hasLatin = false;
+  let kadmi = 0;
+  let perati = 0;
 
   for (const ch of clean) {
     const info = LETTERS[ch];
     if (info) {
+      const base = BASE_LETTERS[info.ordinal - 1];
       letters.push({
         char: ch,
         name: info.name,
@@ -119,8 +171,11 @@ export function calculate(text: string): GematriaResult {
         gadol: info.gadol,
         katan: katanOf(info.standard),
         ordinal: info.ordinal,
+        milui: MILUI[base],
         atbash: BASE_LETTERS[22 - info.ordinal],
       });
+      kadmi += KADMI[info.ordinal];
+      perati += info.standard * info.standard;
       continue;
     }
     const code = ch.toUpperCase().charCodeAt(0);
@@ -130,10 +185,18 @@ export function calculate(text: string): GematriaResult {
     }
   }
 
-  const sum = (k: "standard" | "gadol" | "katan" | "ordinal") =>
-    letters.reduce((acc, l) => acc + l[k], 0);
-
+  const sum = (k: "standard" | "gadol" | "katan" | "ordinal") => letters.reduce((acc, l) => acc + l[k], 0);
   const standard = sum("standard");
+  const cipher = (f: (t: string) => string) => {
+    const t = f(text);
+    return { text: t, value: standardValue(t) };
+  };
+  const words = clean
+    .replace(/\u05BE/g, " ")
+    .split(/\s+/)
+    .map((w) => [...w].filter((ch) => LETTERS[ch]).join(""))
+    .filter(Boolean);
+  const ciphers = { atbash: cipher(atbash), albam: cipher(albam), avgad: cipher(avgad) };
   return {
     input: text,
     hebrew_letters: letters.map((l) => l.char).join(""),
@@ -142,11 +205,17 @@ export function calculate(text: string): GematriaResult {
       gadol: sum("gadol"),
       katan: sum("katan"),
       ordinal: sum("ordinal"),
+      kolel: standard > 0 ? standard + 1 : 0,
+      kadmi,
+      perati,
+      milui: letters.reduce((acc, l) => acc + standardValue(l.milui), 0),
     },
-    atbash: atbash(text),
+    atbash: ciphers.atbash.text,
+    ciphers,
     english_ordinal: hasLatin ? english : null,
     letters,
-    hebrew_numeral: standard > 0 ? toHebrewNumeral(standard) : null,
+    words: words.length > 1 ? words.map((w) => ({ word: w, value: standardValue(w) })) : [],
+    hebrew_numeral: standard > 0 && standard <= 999_999 ? toHebrewNumeral(standard) : null,
   };
 }
 

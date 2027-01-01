@@ -11,9 +11,18 @@ export function neonQuery(url: string): Query {
 
 export type Kind = "any" | "word" | "phrase" | "verse";
 
+/** A passage within one book, e.g. a parsha: from chapter:verse to chapter:verse inclusive. */
+export interface Range {
+  name: string;
+  book: Book;
+  from: [number, number];
+  to: [number, number];
+}
+
 export interface Filters {
   section?: Section;
   book?: Book;
+  range?: Range;
   kind?: Kind;
 }
 
@@ -58,6 +67,14 @@ function filterSql(f: Filters, params: unknown[], alias = ""): string {
   if (f.book) {
     params.push(f.book.order);
     parts.push(`${alias}book_order = $${params.length}`);
+  }
+  if (f.range) {
+    params.push(f.range.book.order, f.range.from[0], f.range.from[1], f.range.to[0], f.range.to[1]);
+    const n = params.length;
+    parts.push(
+      `${alias}book_order = $${n - 4}::int AND (${alias}chapter, ${alias}verse) >= ($${n - 3}::int, $${n - 2}::int) ` +
+        `AND (${alias}chapter, ${alias}verse) <= ($${n - 1}::int, $${n}::int)`,
+    );
   }
   if (f.kind === "verse") parts.push(`${alias}is_verse`);
   if (f.kind === "word") parts.push(`NOT ${alias}is_verse AND ${alias}word_count = 1`);
@@ -159,4 +176,69 @@ export async function stats(q: Query) {
     [],
   );
   return r;
+}
+
+/** How many distinct words, phrases and verses have a value, and how many places in all. */
+export async function valueCounts(q: Query, value: number) {
+  const [r] = await q(
+    `SELECT count(DISTINCT text) FILTER (WHERE NOT is_verse AND word_count = 1)::int AS words,
+            count(DISTINCT text) FILTER (WHERE NOT is_verse AND word_count > 1)::int AS phrases,
+            count(*) FILTER (WHERE is_verse)::int AS verses,
+            count(*)::int AS places
+     FROM entries WHERE value = $1`,
+    [value],
+  );
+  return r as { words: number; phrases: number; verses: number; places: number };
+}
+
+const rowVerse = (r: Record<string, any>) => ({ source: source(r), text: r.text, pointed: r.pointed, value: r.value });
+
+/**
+ * Verses that begin with `first` and end with `last` (final forms count as their letters): the custom of a
+ * "pasuk for a name". Verses that also contain the name as a word come first.
+ */
+export async function nameVerses(
+  q: Query,
+  first: string,
+  lasts: string[],
+  name: string,
+  opts: Filters & { limit: number; offset?: number },
+) {
+  const params: unknown[] = [first + "%", lasts, name];
+  const where = `is_verse AND text LIKE $1 AND right(text, 1) = ANY($2)${filterSql(opts, params)}`;
+  params.push(opts.limit, opts.offset ?? 0);
+  const rows = await q(
+    `SELECT *, (' ' || text || ' ') LIKE '% ' || $3 || ' %' AS has_name, count(*) OVER ()::int AS total
+     FROM entries WHERE ${where}
+     ORDER BY has_name DESC, id LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params,
+  );
+  return {
+    total: rows[0]?.total ?? 0,
+    verses: rows.map((r) => ({ ...rowVerse(r), contains_name: r.has_name })),
+  };
+}
+
+/** Verses whose text matches a Postgres regular expression (built by the caller from Hebrew letters only). */
+export async function versesMatching(q: Query, regex: string, opts: Filters & { limit: number; offset?: number }) {
+  const params: unknown[] = [regex];
+  const where = `is_verse AND text ~ $1${filterSql(opts, params)}`;
+  params.push(opts.limit, opts.offset ?? 0);
+  const rows = await q(
+    `SELECT *, count(*) OVER ()::int AS total FROM entries WHERE ${where}
+     ORDER BY id LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params,
+  );
+  return { total: rows[0]?.total ?? 0, verses: rows.map(rowVerse) };
+}
+
+/** Whole verses in a passage, in order (for the letter and phrase tools). */
+export async function versesIn(q: Query, opts: Filters) {
+  const params: unknown[] = [];
+  const rows = await q(
+    `SELECT book, book_he, book_order, chapter, verse, text, value, is_verse, word_start FROM entries
+     WHERE is_verse${filterSql(opts, params)} ORDER BY id`,
+    params,
+  );
+  return rows;
 }

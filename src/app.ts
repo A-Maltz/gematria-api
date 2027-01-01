@@ -1,8 +1,17 @@
 // Gematria REST API over all of Tanach. Every request needs `Authorization: Bearer <API_KEY>`.
 
-import { parseRef, parseScope } from "./books";
-import { findMatches, findOccurrences, getVerses, neonQuery, stats, type Filters, type Kind, type Query } from "./db";
-import { atbash, calculate, METHODS, normalizeHebrew, toHebrewNumeral } from "./gematria";
+import { BOOKS, parseRef, parseScope, type Ref } from "./books";
+import { birthday, DateError, dayInfo, findParsha, parseCivilDate, parshaForDate, toHDate } from "./calendar";
+import {
+  findMatches, findOccurrences, getVerses, nameVerses, stats, valueCounts, versesMatching,
+  type Filters, type Kind, type Query, type Range,
+} from "./db";
+import { ENGLISH_METHODS, englishGematria } from "./english";
+import { EquationError, solveEquation } from "./equation";
+import { atbash, baseLetter, calculate, METHODS, normalizeHebrew, toHebrewNumeral, VALUE_METHODS } from "./gematria";
+import { corpusStats, findEls, findPhrases, letterCounts } from "./letters";
+import { numberProfile } from "./numbers";
+import { citingSources, commentary, parseCategory, parseEra, SourceError, translation } from "./sefaria";
 import { transliterate } from "./transliterate";
 
 export interface Env {
@@ -50,14 +59,40 @@ function intParam(raw: unknown, name: string, def: number, min: number, max: num
 }
 
 function filters(p: Record<string, unknown>): Filters {
-  const scope = parseScope(typeof p.scope === "string" ? p.scope : null);
-  if (!scope) throw new HttpError(400, "`scope` must be torah, neviim, ketuvim or a book name");
+  const raw = typeof p.scope === "string" ? p.scope : null;
+  let scope: { section?: Filters["section"]; book?: Filters["book"]; range?: Range } | null = parseScope(raw);
+  if (!scope && raw) {
+    const parsha = findParsha(raw);
+    if (parsha) scope = { range: parsha.range };
+  }
+  if (!scope) throw new HttpError(400, "`scope` must be torah, neviim, ketuvim, a book name, or a parsha name");
   const kind = (p.kind ?? "any") as Kind;
   if (!KINDS.includes(kind)) throw new HttpError(400, `\`kind\` must be one of ${KINDS.join(", ")}`);
   return { ...scope, kind };
 }
 
-const describeScope = (f: Filters) => f.book?.name ?? f.section ?? "all of Tanach";
+const describeScope = (f: Filters) =>
+  f.range ? `${f.range.name} (${f.range.book.name} ${f.range.from.join(":")}–${f.range.to.join(":")})` : f.book?.name ?? f.section ?? "all of Tanach";
+
+const bool = (v: unknown) => v === true || v === "true" || v === "1" || v === 1;
+
+/** Hebrew text from Hebrew input, or English spelled in Hebrew letters. */
+function toHebrew(raw: string): { hebrew: string; transliterated: boolean } {
+  if (/[\u05D0-\u05EA]/.test(raw)) return { hebrew: normalizeHebrew(raw), transliterated: false };
+  if (/[A-Za-z]/.test(raw)) return { hebrew: normalizeHebrew(transliterate(raw)), transliterated: true };
+  throw new HttpError(400, "Give Hebrew text or an English word or name");
+}
+
+function requireRef(p: Record<string, unknown>, needVerse = false): Ref {
+  const raw = requireText(p.ref, "ref");
+  const ref = parseRef(raw);
+  if (!ref) throw new HttpError(400, 'Could not read the reference. Try "Genesis 1:1", "1 Kings 3", or "בראשית א:א"');
+  if (needVerse && ref.verse === null) throw new HttpError(400, "Give a verse, not a whole chapter, e.g. Genesis 1:1");
+  return ref;
+}
+
+const slimRange = (r: Range) => ({ book: r.book.name, from: r.from.join(":"), to: r.to.join(":") });
+const slimParsha = (x: ReturnType<typeof findParsha>) => (x ? { name: x.name, name_he: x.name_he, ref: x.ref, aliyot: x.aliyot } : null);
 
 /** Classify a search query: a number, Hebrew text, or English (spelled in Hebrew letters first). */
 export function interpretQuery(raw: string) {
@@ -113,16 +148,23 @@ async function occurrences(q: Query, p: Record<string, unknown>) {
   return { text, value: calculate(text).values.standard, scope: describeScope(f), total: r.total, offset, occurrences: r.occurrences };
 }
 
-async function verse(q: Query, p: Record<string, unknown>) {
-  const raw = requireText(p.ref, "ref");
-  const ref = parseRef(raw);
-  if (!ref) throw new HttpError(400, 'Could not read the reference. Try "Genesis 1:1", "1 Kings 3", or "בראשית א:א"');
-  const verses = await getVerses(q, ref.book, ref.chapter, ref.verse);
+async function verse(q: Query, p: Record<string, unknown>, fetcher: typeof fetch) {
+  const ref = requireRef(p);
+  const wantEnglish = p.translation === undefined ? true : bool(p.translation);
+  const [rows, english] = await Promise.all([
+    getVerses(q, ref.book, ref.chapter, ref.verse),
+    wantEnglish ? translation(fetcher, ref.book, ref.chapter, ref.verse).catch(() => null) : Promise.resolve(null),
+  ]);
+  const verses = rows.map((v, i) => ({
+    ...v,
+    ...(english ? { english: ref.verse === null ? english[v.source.verse - 1] ?? null : english[i] ?? null } : {}),
+  }));
   if (verses.length === 0) throw new HttpError(404, `${ref.book.name} ${ref.chapter}${ref.verse ? ":" + ref.verse : ""} was not found`);
   const result: Record<string, unknown> = {
     ref: `${ref.book.name} ${ref.chapter}${ref.verse ? ":" + ref.verse : ""}`,
     book_he: ref.book.hebrew,
     verses,
+    ...(english ? { translation: "JPS 1917 (public domain), via Sefaria" } : {}),
   };
   if (ref.verse === null) result.chapter_value = verses.reduce((a, v) => a + v.value, 0);
   else {
@@ -147,10 +189,24 @@ function compare(p: Record<string, unknown>) {
     throw new HttpError(400, "Provide 2 to 20 `texts`");
   }
   const results = texts.map((t: string) => calculate(/[\u05D0-\u05EA]/.test(t) ? t : transliterate(t)));
-  const methods = ["standard", "gadol", "katan", "ordinal"] as const;
+  const english = texts.every((t: string) => /[A-Za-z]/.test(t) && !/[\u05D0-\u05EA]/.test(t)) ? texts.map((t: string) => englishGematria(t)) : null;
+  const eq = <T extends Record<string, number>>(vals: T[]) =>
+    (Object.keys(vals[0]) as (keyof T)[]).filter((m) => vals.every((v) => v[m] === vals[0][m]));
+  const ciphers = results.map((r) => ({ atbash: r.ciphers.atbash.value, albam: r.ciphers.albam.value, avgad: r.ciphers.avgad.value }));
+  const std = results.map((r) => r.values.standard);
   return {
-    results: results.map((r, i) => ({ input: texts[i], hebrew: r.hebrew_letters, values: r.values })),
-    equal_in: methods.filter((m) => results.every((r) => r.values[m] === results[0].values[m])),
+    results: results.map((r, i) => ({ input: texts[i], hebrew: r.hebrew_letters, values: r.values, cipher_values: ciphers[i] })),
+    equal_in: VALUE_METHODS.filter((m) => results.every((r) => r.values[m] === results[0].values[m])),
+    equal_in_ciphers: eq(ciphers),
+    // Within 1 is traditionally accepted ("im hakolel").
+    equal_with_kolel: !std.every((v) => v === std[0]) && Math.max(...std) - Math.min(...std) === 1,
+    standard_difference: Math.max(...std) - Math.min(...std),
+    ...(english
+      ? {
+          english: english.map((e, i) => ({ input: texts[i], values: e.values })),
+          english_equal_in: eq(english.map((e) => e.values)),
+        }
+      : {}),
   };
 }
 
@@ -166,6 +222,302 @@ function translit(p: Record<string, unknown>) {
   return { input: text, hebrew, gematria: calculate(hebrew).values };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Part 4 endpoints
+
+async function english(q: Query, p: Record<string, unknown>) {
+  const text = requireText(p.text);
+  if (!/[A-Za-z]/.test(text)) throw new HttpError(400, "`text` must contain English letters");
+  const e = englishGematria(text);
+  const f = filters(p);
+  const spelled = normalizeHebrew(transliterate(text));
+  const [byEnglish, byHebrew] = await Promise.all([
+    e.values.standard ? findMatches(q, e.values.standard, { ...f, limit: intParam(p.limit, "limit", 10, 1, 20) }) : null,
+    spelled ? findMatches(q, calculate(spelled).values.standard, { ...f, limit: 5, exclude: spelled }) : null,
+  ]);
+  return {
+    ...e,
+    methods: ENGLISH_METHODS,
+    tanach_matches_for_english_value: byEnglish && { value: e.values.standard, total: byEnglish.total, matches: byEnglish.matches },
+    spelled_in_hebrew: spelled
+      ? { hebrew: spelled, value: calculate(spelled).values.standard, top_matches: byHebrew?.matches ?? [] }
+      : null,
+  };
+}
+
+/** The first and last letters of a name, with the final form of the last letter. */
+function nameLetters(hebrew: string) {
+  const letters = [...hebrew.replace(/ /g, "")];
+  if (letters.length < 1) throw new HttpError(400, "The name has no Hebrew letters");
+  const first = baseLetter(letters[0]);
+  const lastBase = baseLetter(letters[letters.length - 1]);
+  const finals: Record<string, string> = { "כ": "ך", "מ": "ם", "נ": "ן", "פ": "ף", "צ": "ץ" };
+  return { first, last: lastBase, lasts: finals[lastBase] ? [lastBase, finals[lastBase]] : [lastBase] };
+}
+
+async function versesForName(q: Query, p: Record<string, unknown>) {
+  const { hebrew, transliterated } = toHebrew(requireText(p.name, "name"));
+  const f = filters(p);
+  const { first, last, lasts } = nameLetters(hebrew);
+  const r = await nameVerses(q, first, lasts, hebrew.split(" ")[0], {
+    ...f,
+    limit: intParam(p.limit, "limit", 20, 1, 50),
+    offset: intParam(p.offset, "offset", 0, 0, 100_000),
+  });
+  return {
+    name: hebrew,
+    ...(transliterated ? { transliterated_from: p.name } : {}),
+    value: calculate(hebrew).values.standard,
+    custom: "A verse that begins with the first letter of the name and ends with its last letter, said at the end of Shemoneh Esrei.",
+    first_letter: first,
+    last_letter: last,
+    scope: describeScope(f),
+    total: r.total,
+    verses: r.verses,
+  };
+}
+
+async function acrostic(q: Query, p: Record<string, unknown>) {
+  const { hebrew } = toHebrew(requireText(p.text));
+  const letters = [...hebrew.replace(/ /g, "")].map(baseLetter);
+  if (letters.length < 2 || letters.length > 15) throw new HttpError(400, "Give 2 to 15 Hebrew letters");
+  const type = String(p.type ?? "roshei");
+  if (!["roshei", "sofei"].includes(type)) throw new HttpError(400, "`type` must be roshei (first letters) or sofei (last letters)");
+  const finals: Record<string, string> = { "כ": "ך", "מ": "ם", "נ": "ן", "פ": "ף", "צ": "ץ" };
+  const cls = (l: string) => (finals[l] ? `[${l}${finals[l]}]` : l);
+  // Consecutive words of one verse; letters are Hebrew only, so the pattern is safe.
+  const regex =
+    type === "roshei"
+      ? "(^| )" + letters.map((l) => `${l}\\S*`).join(" ") + "( |$)"
+      : "(^| )" + letters.map((l) => `\\S*${cls(l)}`).join(" ") + "( |$)";
+  const f = filters(p);
+  const r = await versesMatching(q, regex, { ...f, limit: intParam(p.limit, "limit", 20, 1, 50), offset: intParam(p.offset, "offset", 0, 0, 100_000) });
+  const re = new RegExp(regex.replace(/\\S/g, "\\S"), "u");
+  return {
+    text: letters.join(""),
+    type: type === "roshei" ? "roshei teivot (first letters)" : "sofei teivot (last letters)",
+    scope: describeScope(f),
+    total: r.total,
+    verses: r.verses.map((v) => {
+      const m = re.exec(v.text);
+      const words = m ? m[0].trim().split(" ") : [];
+      const before = m ? v.text.slice(0, m.index + (m[1] ? 1 : 0)).split(" ").filter(Boolean).length : 0;
+      return { ...v, words, word: before + 1 };
+    }),
+  };
+}
+
+async function number(q: Query, p: Record<string, unknown>) {
+  const n = intParam(p.n ?? p.number, "n", NaN, 1, 10_000_000);
+  if (Number.isNaN(n)) throw new HttpError(400, "Provide `n`");
+  const [counts, top] = await Promise.all([valueCounts(q, n), findMatches(q, n, { limit: 5 })]);
+  return { ...numberProfile(n), in_tanach: counts, top_matches: top.matches };
+}
+
+function dateOpts(p: Record<string, unknown>) {
+  try {
+    return { civil: parseCivilDate(p.date), afterSunset: bool(p.after_sunset), israel: bool(p.israel) };
+  } catch (e) {
+    throw new HttpError(400, (e as Error).message);
+  }
+}
+
+async function hebrewDate(q: Query, p: Record<string, unknown>) {
+  const o = dateOpts(p);
+  const info = dayInfo(o.civil, o);
+  const [year, full] = await Promise.all([
+    findMatches(q, info.year_value, { limit: 5 }),
+    findMatches(q, info.year, { limit: 3 }),
+  ]);
+  const parsha = info.this_week.parsha;
+  return {
+    ...info,
+    this_week: { ...info.this_week, parsha: slimParsha(parsha) },
+    year_gematria: {
+      written: info.year_written,
+      value: info.year_value,
+      matches: year.matches,
+      full_year_value: info.year,
+      full_year_matches: full.matches,
+    },
+  };
+}
+
+function bm(p: Record<string, unknown>) {
+  const o = dateOpts(p);
+  const age = intParam(p.age, "age", 13, 1, 120);
+  const r = birthday(o.civil, { ...o, age });
+  return { ...r, shabbat_parsha: { ...r.shabbat_parsha, parsha: slimParsha(r.shabbat_parsha.parsha) } };
+}
+
+async function parsha(q: Query, p: Record<string, unknown>) {
+  let info = null;
+  if (typeof p.name === "string" && p.name.trim()) info = findParsha(p.name);
+  else {
+    const o = dateOpts(p);
+    info = parshaForDate(toHDate(o.civil, o.afterSunset), o.israel).parsha;
+  }
+  if (!info) throw new HttpError(404, "Parsha not found. Try an English or Hebrew name, e.g. Bereshit, Lech Lecha, וישלח");
+  const f: Filters = { range: info.range };
+  const result: Record<string, unknown> = { ...slimParsha(info), range: slimRange(info.range), counts: letterCounts(f) };
+  const name = calculate(info.name_he);
+  result.name_value = name.values.standard;
+  if (p.q !== undefined) {
+    const parsed = interpretQuery(requireText(p.q, "q"));
+    const r = await findMatches(q, parsed.value, { ...f, limit: 20, exclude: parsed.type === "number" ? undefined : parsed.hebrew });
+    result.search = { query: p.q, value: parsed.value, total: r.total, matches: r.matches };
+  }
+  return result;
+}
+
+async function simcha(q: Query, p: Record<string, unknown>) {
+  const raw = Array.isArray(p.names) ? p.names : typeof p.names === "string" ? p.names.split(/\s*[,;]\s*/) : [];
+  const names = raw.filter((n): n is string => typeof n === "string" && !!n.trim());
+  if (names.length < 1 || names.length > 6) throw new HttpError(400, "Give 1 to 6 `names`");
+  const heb = names.map((n) => ({ input: n, ...toHebrew(n) }));
+  const when = p.date !== undefined ? dateOpts(p) : null;
+  const day = when ? dayInfo(when.civil, when) : null;
+  const parshaRange = day?.this_week.parsha?.range;
+
+  const perName = await Promise.all(
+    heb.map(async (n) => {
+      const value = calculate(n.hebrew).values.standard;
+      const { first, lasts } = nameLetters(n.hebrew);
+      const [matches, verses, inParsha] = await Promise.all([
+        findMatches(q, value, { limit: 5, exclude: n.hebrew }),
+        nameVerses(q, first, lasts, n.hebrew.split(" ")[0], { limit: 3 }),
+        parshaRange ? findMatches(q, value, { range: parshaRange, limit: 3, exclude: n.hebrew }) : null,
+      ]);
+      return {
+        name: n.input,
+        hebrew: n.hebrew,
+        ...(n.transliterated ? { note: "spelled by sound; use the family's Hebrew spelling if known" } : {}),
+        value,
+        hebrew_numeral: toHebrewNumeral(Math.min(value, 999_999)),
+        atbash: atbash(n.hebrew),
+        top_matches: matches.matches,
+        verse_for_name: verses.verses,
+        in_this_weeks_parsha: inParsha?.matches,
+      };
+    }),
+  );
+  const total = perName.reduce((a, n) => a + n.value, 0);
+  const [together, inParsha, year] = await Promise.all([
+    names.length > 1 ? findMatches(q, total, { limit: 10 }) : null,
+    names.length > 1 && parshaRange ? findMatches(q, total, { range: parshaRange, limit: 5 }) : null,
+    day ? findMatches(q, day.year_value, { limit: 3 }) : null,
+  ]);
+  return {
+    occasion: typeof p.occasion === "string" ? p.occasion : undefined,
+    names: perName,
+    ...(names.length > 1
+      ? { together: { value: total, matches: together?.matches ?? [], in_this_weeks_parsha: inParsha?.matches } }
+      : {}),
+    ...(day
+      ? {
+          date: { date: day.date, hebrew_date: day.hebrew_date, hebrew_date_he: day.hebrew_date_he, today: day.today },
+          parsha: slimParsha(day.this_week.parsha),
+          year: { written: day.year_written, value: day.year_value, matches: year?.matches ?? [] },
+        }
+      : {}),
+    next_steps:
+      "For a dvar Torah: call torah_sources on a verse above (or the parsha's first verse) for what the Gemara, " +
+      "Midrash and rishonim learn from it, and read_commentary for Rashi or Ramban's words.",
+  };
+}
+
+async function sources(p: Record<string, unknown>, fetcher: typeof fetch) {
+  const ref = requireRef(p, true);
+  const r = await citingSources(fetcher, ref.book, ref.chapter, ref.verse!, {
+    category: parseCategory(p.category),
+    era: parseEra(p.era),
+    limit: intParam(p.limit, "limit", 15, 1, 50),
+    offset: intParam(p.offset, "offset", 0, 0, 10_000),
+    excerpts: intParam(p.excerpts, "excerpts", 6, 0, 15),
+  });
+  return { ref: `${ref.book.name} ${ref.chapter}:${ref.verse}`, source: "Sefaria (sefaria.org)", ...r };
+}
+
+async function readCommentary(p: Record<string, unknown>, fetcher: typeof fetch) {
+  const ref = requireRef(p, true);
+  const who = requireText(p.commentator ?? "Rashi", "commentator");
+  const r = await commentary(fetcher, ref.book, ref.chapter, ref.verse!, who);
+  return { ref: `${ref.book.name} ${ref.chapter}:${ref.verse}`, source: "Sefaria (sefaria.org)", ...r };
+}
+
+function torahCodes(p: Record<string, unknown>) {
+  const { hebrew } = toHebrew(requireText(p.term ?? p.text, "term"));
+  const letters = hebrew.replace(/ /g, "");
+  if ([...letters].length < 2 || [...letters].length > 12) throw new HttpError(400, "`term` must have 2 to 12 Hebrew letters");
+  const f = p.scope === undefined ? { section: "torah" as const } : filters(p);
+  const fromFirst = bool(p.from_first_letter);
+  let startRef = null;
+  if (p.start !== undefined) {
+    const r = parseRef(String(p.start));
+    if (!r || r.verse === null) throw new HttpError(400, "`start` must be a verse, e.g. Genesis 1:1");
+    startRef = { book: r.book, chapter: r.chapter, verse: r.verse };
+  }
+  const skip = p.skip !== undefined ? intParam(p.skip, "skip", 1, 1, 1_000_000) : null;
+  const minSkip = skip ?? intParam(p.min_skip, "min_skip", 2, 1, 1_000_000);
+  const maxSkip = skip ?? intParam(p.max_skip, "max_skip", fromFirst ? 1_000_000 : 5000, minSkip, 1_000_000);
+  const r = findEls(letters, f, { minSkip, maxSkip, fromFirstLetter: fromFirst || !!startRef, startRef, limit: intParam(p.limit, "limit", 20, 1, 100), budget: intParam(p.budget, "budget", 8_000_000, 100_000, 12_000_000) });
+  return {
+    ...r,
+    scope: describeScope(f),
+    note:
+      "Skips are counted in letters with spaces removed; negative skips read backward. expected_by_chance is how many " +
+      "a random text with the same letter counts would give over the same skips." +
+      (r.next_min_skip ? " The search stopped early to stay fast; call again with min_skip=next_min_skip to continue." : ""),
+  };
+}
+
+function phrases(p: Record<string, unknown>) {
+  let value: number;
+  let from: string | undefined;
+  if (p.value !== undefined) value = intParam(p.value, "value", 0, 1, 10_000_000);
+  else {
+    const parsed = interpretQuery(requireText(p.q ?? p.query, "q"));
+    value = parsed.value;
+    from = parsed.type === "number" ? undefined : parsed.hebrew;
+  }
+  const minWords = intParam(p.min_words, "min_words", 4, 1, 50);
+  const maxWords = intParam(p.max_words, "max_words", 12, minWords, 50);
+  const f = filters(p);
+  const r = findPhrases(value, f, {
+    minWords,
+    maxWords,
+    crossVerses: bool(p.cross_verses),
+    limit: intParam(p.limit, "limit", 20, 1, 100),
+    offset: intParam(p.offset, "offset", 0, 0, 1_000_000),
+  });
+  return { ...(from ? { query: from } : {}), ...r, words: [minWords, maxWords], cross_verses: bool(p.cross_verses), scope: describeScope(f) };
+}
+
+async function equation(q: Query, p: Record<string, unknown>) {
+  const expr = requireText(p.expr ?? p.expression, "expr");
+  let r;
+  try {
+    r = solveEquation(expr);
+  } catch (e) {
+    if (e instanceof EquationError) throw new HttpError(400, e.message);
+    throw e;
+  }
+  const target: number | null = r.unknown ?? ("result" in r && typeof r.result === "number" ? r.result : null);
+  const f = filters(p);
+  const lookup = target !== null && Number.isInteger(target) && target > 0 && target <= 10_000_000;
+  const m = lookup ? await findMatches(q, target!, { ...f, limit: intParam(p.limit, "limit", 20, 1, 20) }) : null;
+  return {
+    ...r,
+    ...(m ? { matches_for: target, total_matches: m.total, matches: m.matches } : {}),
+    ...(target !== null && !lookup ? { note: "The answer is not a positive whole number, so nothing in Tanach can equal it." } : {}),
+  };
+}
+
+function letters(p: Record<string, unknown>) {
+  const f = p.scope === undefined ? {} : filters(p);
+  return { scope: describeScope(f), ...letterCounts(f) };
+}
+
 const ENDPOINTS = {
   "GET /search?q=משה": "Gematria of a word, name or number and the top 20 matches in Tanach. Also: scope, kind, limit, offset",
   "GET /occurrences?text=בראשית": "Every place a word, phrase or verse appears. Also: scope, kind, limit, offset",
@@ -174,21 +526,56 @@ const ENDPOINTS = {
   "GET /compare?texts=יין&texts=סוד": "Compare the gematria of several texts",
   "GET /transliterate?text=Daniel": "Spell English in Hebrew letters, with its gematria",
   "GET /hebrew-numeral?n=5786": "Write a number as a Hebrew numeral",
+  "GET /english?text=Avi": "English gematria on the Hebrew pattern (a–i 1–9, j–r 10–90, s–z 100–800), ciphers, and Tanach matches",
+  "GET /name-verses?name=אברהם": "The verse for a name: begins with its first letter and ends with its last",
+  "GET /acrostic?text=שלום&type=roshei": "Roshei or sofei teivot: consecutive words whose first (or last) letters spell a word",
+  "GET /number?n=613": "A number's profile: Hebrew numeral, factors, facts, as a Hebrew year, and how common it is in Tanach",
+  "GET /date?date=2026-12-31": "Hebrew date, this week's parsha, holidays, daf yomi, and the year's gematria",
+  "GET /birthday?date=2014-03-05&age=13": "Hebrew birthday and bar/bat mitzvah date and parsha",
+  "GET /parsha?name=Vayechi": "A parsha's range, aliyot, counts; with q=, matches inside the parsha",
+  "POST /simcha {names, date}": "Everything for a simcha or dvar Torah from names and a date",
+  "GET /sources?ref=Genesis 1:1": "Gemara, Midrash, rishonim and acharonim that cite a verse (Sefaria). category=, era=",
+  "GET /commentary?ref=Genesis 1:1&commentator=Rashi": "What a commentator says on a verse, Hebrew and English",
+  "GET /torah-codes?term=תורה&scope=Genesis": "Equidistant letter sequences. skip=, min_skip=, max_skip=, from_first_letter=",
+  "GET /phrases?value=2701&min_words=4": "Phrases of any length with a value, within verses or across them",
+  "GET /equation?expr=משה + ? = 700": "Solve gematria arithmetic and find what equals the answer",
+  "GET /letters?scope=torah": "Letter, word and verse counts",
+  "GET /books": "The 39 books",
   "GET /methods": "The gematria methods",
   "GET /stats": "What the index holds",
 };
 
-type Handler = (q: Query, p: Record<string, unknown>) => unknown;
+type Handler = (q: Query, p: Record<string, unknown>, fetcher: typeof fetch) => unknown;
 const ROUTES: Record<string, Handler> = {
   "/search": search,
   "/occurrences": occurrences,
   "/verse": verse,
+  "/english": english,
+  "/name-verses": versesForName,
+  "/acrostic": acrostic,
+  "/number": number,
+  "/date": hebrewDate,
+  "/birthday": (_q, p) => bm(p),
+  "/parsha": parsha,
+  "/simcha": simcha,
+  "/sources": (_q, p, f) => sources(p, f),
+  "/commentary": (_q, p, f) => readCommentary(p, f),
+  "/torah-codes": (_q, p) => torahCodes(p),
+  "/phrases": (_q, p) => phrases(p),
+  "/equation": equation,
+  "/letters": (_q, p) => letters(p),
+  "/books": () => ({ books: BOOKS.map(({ file, ...b }) => b) }),
   "/gematria": (_q, p) => gematria(p),
   "/compare": (_q, p) => compare(p),
   "/transliterate": (_q, p) => translit(p),
   "/hebrew-numeral": (_q, p) => numeral(p),
-  "/methods": () => METHODS,
-  "/stats": async (q) => ({ ...(await stats(q)), source: "Westminster Leningrad Codex (UXLC), tanach.us", ranking: RANKING }),
+  "/methods": () => ({ hebrew: METHODS, english: ENGLISH_METHODS }),
+  "/stats": async (q) => ({
+    ...(await stats(q)),
+    text: corpusStats(),
+    source: "Westminster Leningrad Codex (UXLC), tanach.us",
+    ranking: RANKING,
+  }),
   "/": () => ({
     name: "Tanach Gematria API",
     auth: "Send Authorization: Bearer <key> with every request",
@@ -222,7 +609,7 @@ async function params(request: Request, url: URL): Promise<Record<string, unknow
   return p;
 }
 
-export async function handle(request: Request, env: Env, q: Query): Promise<Response> {
+export async function handle(request: Request, env: Env, q: Query, fetcher: typeof fetch = fetch): Promise<Response> {
   if (!authorized(request, env)) {
     return Response.json(
       { error: "Unauthorized: send Authorization: Bearer <key>" },
@@ -250,9 +637,11 @@ export async function handle(request: Request, env: Env, q: Query): Promise<Resp
   if (request.method !== "GET" && request.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
   try {
-    return json(await route(q, { ...(await params(request, url)), ...extra }));
+    return json(await route(q, { ...(await params(request, url)), ...extra }, fetcher));
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    if (e instanceof DateError) return json({ error: e.message }, 400);
+    if (e instanceof SourceError) return json({ error: e.message }, e.status);
     console.error(e);
     return json({ error: "Database error, try again" }, 502);
   }

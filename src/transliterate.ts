@@ -1,3 +1,4 @@
+import { NAME_SPELLINGS } from "./names";
 // Phonetic transliteration of English into Hebrew letters (not translation),
 // following the conventions Israelis use for English names and words:
 // most short vowels are left out, i → י, o/u → ו, a word-initial vowel takes א,
@@ -150,6 +151,13 @@ function transliterateWord(word: string): string {
 }
 
 /** Spell English text with Hebrew letters. Non-Latin characters are kept as they are. */
-export function transliterate(text: string): string {
-  return text.replace(/[A-Za-z]+/g, transliterateWord);
+/**
+ * Spell English in Hebrew letters. Common Jewish and biblical names and surnames use their conventional Hebrew
+ * spelling (Sarah → שרה, Cohen → כהן); other words are spelled by sound.
+ */
+export function transliterate(text: string, bySoundOnly = false): string {
+  return text.replace(/[A-Za-z']+/g, (w) => {
+    const known = bySoundOnly ? undefined : NAME_SPELLINGS[w.toLowerCase()];
+    return known ?? transliterateWord(w.replace(/'/g, ""));
+  });
 }
